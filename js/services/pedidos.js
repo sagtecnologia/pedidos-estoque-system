@@ -773,6 +773,87 @@ async function deleteItemPedido(itemId) {
     }
 }
 
+// Excluir do pedido TODOS os itens (todos os sabores) de um produto.
+// Segurança do estoque:
+//  - Só é permitido em pedido RASCUNHO e não excluído. Em rascunho o
+//    estoque ainda não foi baixado (a baixa ocorre só ao finalizar), então
+//    remover os itens não exige estorno de estoque.
+//  - O status é relido do banco (não confia no estado da tela) e a RLS de
+//    pedido_itens revalida RASCUNHO + permissão no momento do DELETE, então
+//    se outro usuário finalizar a venda no meio do caminho, nada é apagado.
+//  - Exclui apenas os IDs que o usuário confirmou (itemIdsEsperados): se
+//    alguém adicionou outro sabor nesse meio tempo, a operação é abortada.
+//  - Um único DELETE (atômico no Postgres) — ou remove tudo ou nada.
+//  - Cada linha removida é registrada em audit_log pelo trigger.
+async function deleteProdutoDoPedido(pedidoId, produtoId, itemIdsEsperados) {
+    try {
+        if (!pedidoId || !produtoId || !Array.isArray(itemIdsEsperados) || itemIdsEsperados.length === 0) {
+            throw new Error('Dados inválidos para remover o produto do pedido');
+        }
+
+        // 1. Revalidar o pedido direto no banco
+        const { data: pedido, error: errorPedido } = await supabase
+            .from('pedidos')
+            .select('id, status, deleted_at')
+            .eq('id', pedidoId)
+            .single();
+        if (errorPedido) throw errorPedido;
+
+        if (pedido.deleted_at) {
+            throw new Error('Este pedido foi excluído e não pode mais ser alterado');
+        }
+        if (pedido.status !== 'RASCUNHO') {
+            throw new Error('Apenas pedidos em RASCUNHO podem ter produtos removidos. Recarregue a página.');
+        }
+
+        // 2. Conferir se os itens no banco são exatamente os confirmados
+        const { data: itensAtuais, error: errorItens } = await supabase
+            .from('pedido_itens')
+            .select('id')
+            .eq('pedido_id', pedidoId)
+            .eq('produto_id', produtoId);
+        if (errorItens) throw errorItens;
+
+        const idsAtuais = new Set((itensAtuais || []).map(i => i.id));
+        const esperados = new Set(itemIdsEsperados);
+        const mesmoConjunto = idsAtuais.size === esperados.size &&
+            [...esperados].every(id => idsAtuais.has(id));
+        if (!mesmoConjunto) {
+            throw new Error('Os itens deste produto foram alterados por outra pessoa. Recarregue a página e tente novamente.');
+        }
+
+        // 3. Excluir em um único comando, restrito ao pedido/produto/IDs confirmados
+        const { data: removidos, error: errorDelete } = await supabase
+            .from('pedido_itens')
+            .delete()
+            .eq('pedido_id', pedidoId)
+            .eq('produto_id', produtoId)
+            .in('id', itemIdsEsperados)
+            .select('id');
+        if (errorDelete) throw errorDelete;
+
+        const qtdRemovida = removidos?.length || 0;
+        if (qtdRemovida === 0) {
+            throw new Error('Nenhum item foi removido. O pedido pode ter sido finalizado ou você não tem permissão.');
+        }
+
+        // 4. Recalcular o total do pedido
+        await recalcularTotalPedido(pedidoId);
+
+        if (qtdRemovida !== itemIdsEsperados.length) {
+            showToast(`Atenção: apenas ${qtdRemovida} de ${itemIdsEsperados.length} itens foram removidos. Confira o pedido.`, 'warning');
+        } else {
+            showToast(`Produto removido do pedido (${qtdRemovida} ${qtdRemovida === 1 ? 'item' : 'itens'}).`, 'success');
+        }
+        return true;
+
+    } catch (error) {
+        console.error('❌ Erro ao remover produto do pedido:', error);
+        handleError(error, 'Erro ao remover produto do pedido');
+        return false;
+    }
+}
+
 // Recalcular total do pedido
 async function recalcularTotalPedido(pedidoId) {
     try {

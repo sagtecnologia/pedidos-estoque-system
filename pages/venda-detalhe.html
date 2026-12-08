@@ -1384,6 +1384,7 @@
 
                 if (!acc[produtoId]) {
                     acc[produtoId] = {
+                        produtoId: item.produto_id || null,
                         nome: item.produto?.nome || 'N/A',
                         unidade: item.produto?.unidade || 'UN',
                         quantidade: 0,
@@ -1399,7 +1400,14 @@
 
             document.getElementById('venda-quantidades-produtos').innerHTML = Object.values(quantidadesPorProduto).map(produto => `
                 <div class="space-y-1">
-                    <span class="block truncate font-semibold text-blue-700">${produto.nome}</span>
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="block truncate font-semibold text-blue-700">${produto.nome}</span>
+                        ${podeEditarItens && produto.produtoId ? `
+                            <button onclick="removerProdutoDaVenda('${produto.produtoId}')" class="text-red-600 hover:text-red-800 text-xs flex-shrink-0" title="Excluir este produto (todos os sabores) da venda">
+                                <i class="fas fa-trash"></i>
+                            </button>
+                        ` : ''}
+                    </div>
                     <span class="block text-right font-medium whitespace-nowrap">
                         ${Math.round(produto.quantidade)} ${produto.unidade} × ${formatCurrency(produto.precoUnitario)} = ${formatCurrency(produto.subtotal)}
                     </span>
@@ -1673,6 +1681,51 @@
                 } finally {
                     showLoading(false);
                 }
+            }
+        };
+
+        // Remove da venda todos os itens (todos os sabores) de um produto.
+        // A validação de segurança completa (status no banco, itens
+        // inalterados, RLS, atomicidade) fica em deleteProdutoDoPedido.
+        let removendoProduto = false;
+        window.removerProdutoDaVenda = async function(produtoId) {
+            if (removendoProduto) return; // evita duplo clique
+            if (!canEditCurrentVenda()) {
+                showToast('Você não tem permissão para editar esta venda.', 'error');
+                return;
+            }
+
+            const itensProduto = itens.filter(i => i.produto_id === produtoId);
+            if (itensProduto.length === 0) {
+                showToast('Produto não encontrado nesta venda.', 'error');
+                return;
+            }
+
+            const nome = itensProduto[0].produto?.nome || 'produto';
+            const unidade = itensProduto[0].produto?.unidade || 'UN';
+            const qtdTotal = itensProduto.reduce((s, i) => s + parseFloat(i.quantidade || 0), 0);
+            const valorTotal = itensProduto.reduce((s, i) => s + parseFloat(i.subtotal || 0), 0);
+            const detalhes = itensProduto
+                .map(i => `  • ${i.sabor?.sabor || 'Sem sabor'}: ${Math.round(parseFloat(i.quantidade || 0))} ${unidade}`)
+                .join('\n');
+
+            const msg = `Excluir TODO o produto "${nome}" desta venda?\n\n` +
+                `${itensProduto.length} ${itensProduto.length === 1 ? 'item' : 'itens'} | ${Math.round(qtdTotal)} ${unidade} | ${formatCurrency(valorTotal)}\n` +
+                `${detalhes}\n\n` +
+                `A venda está em rascunho: o estoque ainda não foi baixado, então nada é alterado no estoque.\n` +
+                `Esta ação não pode ser desfeita.`;
+            if (!confirm(msg)) return;
+
+            removendoProduto = true;
+            try {
+                showLoading(true);
+                const success = await deleteProdutoDoPedido(vendaId, produtoId, itensProduto.map(i => i.id));
+                // Recarrega sempre: em caso de conflito mostra o estado real do banco
+                await loadVenda();
+                return success;
+            } finally {
+                removendoProduto = false;
+                showLoading(false);
             }
         };
 
