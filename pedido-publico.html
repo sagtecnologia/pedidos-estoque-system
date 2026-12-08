@@ -1519,6 +1519,23 @@
             }
             
             texto += 'Status: Aguardando Aprovação\n';
+
+            // Resumo de quantidade por produto (agrupando os sabores)
+            const resumoProdutos = {};
+            dados.itens.forEach(item => {
+                const nome = item.nome || 'Produto';
+                if (!resumoProdutos[nome]) resumoProdutos[nome] = 0;
+                resumoProdutos[nome] += parseFloat(item.quantidade || 0);
+            });
+            const quantidadeTotalResumo = Object.values(resumoProdutos).reduce((s, q) => s + q, 0);
+
+            texto += '\n📊 RESUMO POR PRODUTO\n';
+            texto += '───────────────────────────\n';
+            Object.entries(resumoProdutos).forEach(([nome, qtd]) => {
+                texto += `• ${nome}: ${Math.round(qtd)} UN\n`;
+            });
+            texto += '───────────────────────────\n';
+            texto += `📦 QUANTIDADE TOTAL: ${Math.round(quantidadeTotalResumo)} UN\n`;
             texto += '═══════════════════════════';
 
             navigator.clipboard.writeText(texto).then(() => {

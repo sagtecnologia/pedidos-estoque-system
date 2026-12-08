@@ -79,19 +79,26 @@
                 <div class="space-y-6">
                     <!-- Resumo -->
                     <div class="bg-white rounded-lg shadow p-6">
-                        <h3 class="text-lg font-semibold mb-4">Resumo</h3>
+                        <div class="flex items-center justify-between mb-4">
+                            <h3 class="text-lg font-semibold">Resumo</h3>
+                            <button type="button" onclick="copiarPrintResumo()" class="text-sm px-3 py-1 rounded bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200" title="Copiar imagem do resumo (Total até Quantidade Total)">
+                                <i class="fas fa-camera"></i> Copiar
+                            </button>
+                        </div>
                         <dl class="space-y-3">
-                            <div class="flex justify-between">
-                                <dt class="text-gray-600">Total:</dt>
-                                <dd id="venda-total" class="font-bold text-2xl text-green-600">R$ 0,00</dd>
-                            </div>
-                            <div class="pt-2 border-t">
-                                <dt class="text-gray-600 text-sm mb-2">Por Produto:</dt>
-                                <dd id="venda-quantidades-produtos" class="space-y-1 text-sm text-gray-700"></dd>
-                            </div>
-                            <div class="flex justify-between pt-2 border-t">
-                                <dt class="text-gray-600 text-sm">Quantidade Total:</dt>
-                                <dd id="venda-quantidade-total" class="font-medium text-gray-700">0 UN</dd>
+                            <div id="resumo-print-area" class="space-y-3 bg-white">
+                                <div class="flex justify-between">
+                                    <dt class="text-gray-600">Total:</dt>
+                                    <dd id="venda-total" class="font-bold text-2xl text-green-600">R$ 0,00</dd>
+                                </div>
+                                <div class="pt-2 border-t">
+                                    <dt class="text-gray-600 text-sm mb-2">Por Produto:</dt>
+                                    <dd id="venda-quantidades-produtos" class="space-y-1 text-sm text-gray-700"></dd>
+                                </div>
+                                <div class="flex justify-between pt-2 border-t">
+                                    <dt class="text-gray-600 text-sm">Quantidade Total:</dt>
+                                    <dd id="venda-quantidade-total" class="font-medium text-gray-700">0 UN</dd>
+                                </div>
                             </div>
                             <div class="flex justify-between pt-2 border-t">
                                 <dt class="text-gray-600 text-sm">Custo Total:</dt>
@@ -1371,6 +1378,7 @@
                 tbody.innerHTML = `<tr><td colspan="${colspan}" class="px-4 py-4 text-center text-gray-500 text-sm">Nenhum item adicionado</td></tr>`;
                 document.getElementById('venda-quantidade-total').textContent = '0 UN';
                 document.getElementById('venda-quantidades-produtos').innerHTML = '<span class="text-gray-400">Nenhum produto</span>';
+                window.resumoProdutosPrint = { produtos: [], quantidadeTotal: 0 };
                 return;
             }
             
@@ -1398,12 +1406,17 @@
                 return acc;
             }, {});
 
+            window.resumoProdutosPrint = {
+                produtos: Object.values(quantidadesPorProduto),
+                quantidadeTotal: Math.round(quantidadeTotal)
+            };
+
             document.getElementById('venda-quantidades-produtos').innerHTML = Object.values(quantidadesPorProduto).map(produto => `
                 <div class="space-y-1">
                     <div class="flex items-center justify-between gap-2">
                         <span class="block truncate font-semibold text-blue-700">${produto.nome}</span>
                         ${podeEditarItens && produto.produtoId ? `
-                            <button onclick="removerProdutoDaVenda('${produto.produtoId}')" class="text-red-600 hover:text-red-800 text-xs flex-shrink-0" title="Excluir este produto (todos os sabores) da venda">
+                            <button onclick="removerProdutoDaVenda('${produto.produtoId}')" class="text-red-600 hover:text-red-800 text-xs flex-shrink-0" data-html2canvas-ignore="true" title="Excluir este produto (todos os sabores) da venda">
                                 <i class="fas fa-trash"></i>
                             </button>
                         ` : ''}
@@ -1681,6 +1694,108 @@
                 } finally {
                     showLoading(false);
                 }
+            }
+        };
+
+        // Gera um print (imagem) do resumo — do Total até a Quantidade Total —
+        // e copia para a área de transferência (fallback: baixa o PNG).
+        function carregarHtml2Canvas() {
+            if (typeof html2canvas !== 'undefined') return Promise.resolve();
+            return new Promise((resolve, reject) => {
+                const script = document.createElement('script');
+                script.src = 'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js';
+                script.onload = resolve;
+                script.onerror = () => reject(new Error('Falha ao carregar html2canvas'));
+                document.head.appendChild(script);
+            });
+        }
+
+        function escaparHtml(texto) {
+            return String(texto ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        }
+
+        // Monta um comprovante com largura fixa e estilos inline (sem Tailwind),
+        // para o html2canvas renderizar sem cortes.
+        function montarComprovanteResumo() {
+            const dados = window.resumoProdutosPrint || { produtos: [], quantidadeTotal: 0 };
+            const numero = document.getElementById('venda-numero')?.textContent?.trim() || '';
+            const cliente = document.getElementById('venda-cliente')?.textContent?.trim() || '';
+            const data = document.getElementById('venda-data')?.textContent?.trim() || '';
+            const total = document.getElementById('venda-total')?.textContent?.trim() || '';
+
+            const fonte = "-apple-system, 'Segoe UI', Roboto, Arial, sans-serif";
+            const linhaTracejada = 'border-top:1px dashed #cbd5e1;margin:14px 0;';
+
+            const linhasProdutos = dados.produtos.map(p => `
+                <div style="padding:8px 0;border-bottom:1px solid #f1f5f9;">
+                    <div style="font-weight:700;color:#1d4ed8;font-size:14px;line-height:1.4;word-break:break-word;">${escaparHtml(p.nome)}</div>
+                    <div style="display:flex;justify-content:space-between;font-size:13px;line-height:1.5;color:#374151;margin-top:2px;">
+                        <span>${Math.round(p.quantidade)} ${escaparHtml(p.unidade)} × ${formatCurrency(p.precoUnitario)}</span>
+                        <span style="font-weight:600;">${formatCurrency(p.subtotal)}</span>
+                    </div>
+                </div>
+            `).join('') || '<div style="color:#9ca3af;font-size:13px;">Nenhum produto</div>';
+
+            const el = document.createElement('div');
+            el.style.cssText = `position:fixed;left:-10000px;top:0;width:380px;padding:24px;background:#ffffff;font-family:${fonte};color:#111827;box-sizing:border-box;`;
+            el.innerHTML = `
+                <div style="text-align:center;">
+                    <div style="font-size:18px;font-weight:800;letter-spacing:1px;line-height:1.4;">🧾 RESUMO DO PEDIDO</div>
+                    ${numero ? `<div style="font-size:13px;color:#6b7280;line-height:1.5;margin-top:4px;">${escaparHtml(numero)}</div>` : ''}
+                    ${cliente && cliente !== '-' ? `<div style="font-size:13px;color:#374151;line-height:1.5;">Cliente: <b>${escaparHtml(cliente)}</b></div>` : ''}
+                    ${data ? `<div style="font-size:12px;color:#9ca3af;line-height:1.5;">${escaparHtml(data)}</div>` : ''}
+                </div>
+                <div style="${linhaTracejada}"></div>
+                <div style="font-size:12px;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:0.5px;line-height:1.5;">Por Produto</div>
+                ${linhasProdutos}
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;font-size:14px;line-height:1.5;">
+                    <span style="color:#4b5563;">Quantidade Total</span>
+                    <span style="font-weight:700;">${dados.quantidadeTotal} UN</span>
+                </div>
+                <div style="${linhaTracejada}"></div>
+                <div style="display:flex;justify-content:space-between;align-items:center;background:#f0fdf4;border-radius:8px;padding:12px 14px;">
+                    <span style="font-size:15px;font-weight:700;color:#166534;line-height:1.4;">TOTAL</span>
+                    <span style="font-size:22px;font-weight:800;color:#16a34a;line-height:1.4;">${escaparHtml(total)}</span>
+                </div>
+            `;
+            return el;
+        }
+
+        window.copiarPrintResumo = async function() {
+            let area = null;
+            try {
+                await carregarHtml2Canvas();
+                area = montarComprovanteResumo();
+                document.body.appendChild(area);
+                const canvas = await html2canvas(area, {
+                    scale: 2,
+                    backgroundColor: '#ffffff',
+                    logging: false,
+                    useCORS: true
+                });
+                area.remove();
+                area = null;
+                const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+
+                if (navigator.clipboard && window.ClipboardItem) {
+                    try {
+                        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+                        showToast('✅ Print do resumo copiado! É só colar (Ctrl+V).', 'success');
+                        return;
+                    } catch (e) {
+                        console.warn('Não foi possível copiar a imagem, baixando arquivo:', e);
+                    }
+                }
+
+                const link = document.createElement('a');
+                link.download = 'resumo_venda.png';
+                link.href = canvas.toDataURL('image/png');
+                link.click();
+                showToast('📥 Imagem do resumo baixada.', 'success');
+            } catch (err) {
+                if (area) area.remove();
+                console.error('Erro ao gerar print do resumo:', err);
+                showToast('❌ Não foi possível gerar o print do resumo.', 'error');
             }
         };
 
