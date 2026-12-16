@@ -523,3 +523,38 @@ async function getProdutosPorCategoria(categoria) {
         return [];
     }
 }
+
+// Produtos ativos com saldo em estoque (soma dos sabores ativos).
+// categoria: '' ou '__todas__' = todas; '__sem_categoria__' = sem categoria.
+async function getProdutosComSaldo(categoria = '') {
+    try {
+        let query = supabase
+            .from('produtos')
+            .select('*, produto_sabores(id, quantidade, ativo)')
+            .eq('active', true)
+            .order('nome');
+
+        if (categoria === '__sem_categoria__') {
+            query = query.is('categoria', null);
+        } else if (categoria && categoria !== '__todas__') {
+            query = query.ilike('categoria', categoria);
+        }
+
+        const { data, error } = await query;
+        if (error) throw error;
+
+        return (data || [])
+            .map(p => {
+                const sabores = (p.produto_sabores || []).filter(s => s.ativo === true);
+                const { produto_sabores, ...produto } = p;
+                return {
+                    ...produto,
+                    sabores_saldo: sabores.map(s => ({ id: s.id, quantidade: Number(s.quantidade) || 0 }))
+                };
+            })
+            .filter(p => p.sabores_saldo.some(s => s.quantidade > 0));
+    } catch (error) {
+        handleError(error, 'Erro ao buscar produtos com saldo');
+        return [];
+    }
+}

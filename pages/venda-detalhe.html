@@ -382,18 +382,20 @@
                 </div>
 
                 <!-- Seleção de Categoria e Produto -->
-                <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4 pb-4 border-b">
+                <div class="mb-4 pb-4 border-b">
+                  <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-3">
                     <div>
-                        <label class="block text-sm font-medium text-gray-700 mb-2">Categoria*</label>
+                        <label class="block text-sm font-medium text-gray-700 mb-2">Categoria</label>
                         <select id="item-categoria" class="w-full px-4 py-2 border border-gray-300 rounded-lg" onchange="carregarProdutosPorCategoria()">
-                            <option value="">Selecione a categoria...</option>
+                            <option value="__todas__">Todas as categorias</option>
                         </select>
                     </div>
                     <div>
-                        <label class="block text-sm font-medium text-gray-700 mb-2">Produto*</label>
-                        <select id="item-produto" class="w-full px-4 py-2 border border-gray-300 rounded-lg" onchange="carregarSaboresProduto()" disabled>
-                            <option value="">Selecione o produto...</option>
-                        </select>
+                        <label class="block text-sm font-medium text-gray-700 mb-2">Buscar produto</label>
+                        <input type="search" id="busca-produto" autocomplete="off"
+                            class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500"
+                            placeholder="Nome ou marca..." oninput="renderListaProdutos()">
+                        <input type="hidden" id="item-produto" value="">
                     </div>
                     <div>
                         <label class="block text-sm font-medium text-gray-700 mb-2">Tabela de Preço*</label>
@@ -403,6 +405,16 @@
                             <option value="atacado">Acima de 100</option>
                         </select>
                     </div>
+                  </div>
+
+                  <!-- Lista de produtos com saldo -->
+                  <div class="flex justify-between items-center mb-2">
+                      <span class="text-sm font-medium text-gray-700">Produtos com saldo</span>
+                      <span id="contador-produtos" class="text-xs text-gray-500"></span>
+                  </div>
+                  <div id="lista-produtos" class="border rounded-lg max-h-64 overflow-y-auto divide-y bg-white">
+                      <div class="px-4 py-6 text-center text-sm text-gray-500">Carregando produtos...</div>
+                  </div>
                 </div>
 
                 <!-- Lista de Sabores para Venda -->
@@ -732,6 +744,14 @@
         })();
 
         function configurarLeitorCodigoBarras() {
+            // Enter na busca de produto seleciona o primeiro resultado
+            document.getElementById('busca-produto')?.addEventListener('keydown', (event) => {
+                if (event.key !== 'Enter') return;
+                event.preventDefault();
+                const primeiro = obterProdutosFiltrados()[0];
+                if (primeiro) selecionarProduto(primeiro.id);
+            });
+
             const input = document.getElementById('barcode-sabor');
             if (!input) return;
 
@@ -744,6 +764,7 @@
 
         function abrirModalItem() {
             openModal('modal-item');
+            carregarProdutosPorCategoria();
             setTimeout(() => {
                 const input = document.getElementById('barcode-sabor');
                 if (input) input.focus();
@@ -790,6 +811,8 @@
 
                 const resultado = await addItemVendaPorCodigoBarras(vendaId, codigo, quantidade);
                 await loadVenda();
+                // Atualiza saldos da lista de produtos (sem perder uma seleção em andamento)
+                if (!document.getElementById('item-produto').value) carregarProdutosPorCategoria();
 
                 const quantidadeAdicionada = resultado?.quantidade_adicionada ?? resultado?.quantidade ?? quantidade;
                 atualizarFeedbackCodigoBarras(
@@ -817,7 +840,7 @@
                 showLoading(true);
                 const categorias = await getCategorias();
                 const selectCategoria = document.getElementById('item-categoria');
-                selectCategoria.innerHTML = '<option value="">Selecione a categoria...</option>';
+                selectCategoria.innerHTML = '<option value="__todas__">Todas as categorias</option>';
                 const categoriasUnicas = new Map();
 
                 categorias.forEach(categoria => {
@@ -848,86 +871,147 @@
             }
         }
 
-        // Carregar produtos ao selecionar categoria
+        let produtosModal = []; // Produtos com saldo disponível exibidos no modal
+
+        function escapeHtmlVenda(texto) {
+            const div = document.createElement('div');
+            div.textContent = texto ?? '';
+            return div.innerHTML;
+        }
+
+        function normalizarBusca(texto) {
+            return (texto || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+        }
+
+        // Carregar produtos com saldo (todas ou uma categoria)
         async function carregarProdutosPorCategoria() {
             const categoria = document.getElementById('item-categoria').value;
-            const selectProduto = document.getElementById('item-produto');
-            const areaSabores = document.getElementById('area-adicionar-sabor');
-            
-            console.log('Categoria selecionada:', categoria);
-            
-            // Resetar select de produto
-            selectProduto.innerHTML = '<option value="">Selecione o produto...</option>';
-            
-            // Ocultar área de sabores e limpar tabela
-            if (areaSabores) {
-                areaSabores.classList.add('hidden');
-                const tbody = document.getElementById('tbody-sabores-lista');
-                if (tbody) tbody.innerHTML = '';
-            }
-            
-            if (!categoria) {
-                selectProduto.disabled = true;
-                return;
-            }
-            
+            const lista = document.getElementById('lista-produtos');
+
+            limparSelecaoProduto();
+            lista.innerHTML = '<div class="px-4 py-6 text-center text-sm text-gray-500">Carregando produtos...</div>';
+
             try {
-                showLoading(true);
-                const produtos = await getProdutosPorCategoria(categoria);
-                console.log('Produtos encontrados:', produtos);
-                
-                if (produtos.length === 0) {
-                    showToast('Nenhum produto encontrado para esta categoria', 'warning');
-                    selectProduto.disabled = true;
-                    return;
+                const produtos = await getProdutosComSaldo(categoria);
+
+                // Descontar o que já está nesta venda para mostrar o saldo realmente disponível
+                const usadoPorSabor = {};
+                for (const item of itens) {
+                    if (item.sabor_id) {
+                        usadoPorSabor[item.sabor_id] = (usadoPorSabor[item.sabor_id] || 0) + (Number(item.quantidade) || 0);
+                    }
                 }
-                
-                produtos.forEach(p => {
-                    const option = document.createElement('option');
-                    option.value = p.id;
-                    option.textContent = p.marca ? `${p.nome} — ${p.marca}` : p.nome;
-                    option.dataset.nome = p.nome;
-                    option.dataset.precoVenda = p.preco_venda || p.preco || 0;
-                    option.dataset.precoVarejo = p.preco_varejo || 0;
-                    option.dataset.precoAtacado = p.preco_atacado || 0;
-                    option.dataset.precoCompra = p.preco_compra || 0;
-                    selectProduto.appendChild(option);
-                });
-                
-                selectProduto.disabled = false;
-                console.log('Select produto habilitado');
+
+                produtosModal = produtos
+                    .map(p => {
+                        const disponiveis = p.sabores_saldo
+                            .map(s => Math.max(0, s.quantidade - (usadoPorSabor[s.id] || 0)))
+                            .filter(q => q > 0);
+                        return {
+                            ...p,
+                            saldo_disponivel: disponiveis.reduce((a, b) => a + b, 0),
+                            sabores_disponiveis: disponiveis.length
+                        };
+                    })
+                    .filter(p => p.saldo_disponivel > 0);
+
+                renderListaProdutos();
             } catch (error) {
                 console.error('Erro ao carregar produtos:', error);
-                showToast('Erro ao carregar produtos', 'error');
-                selectProduto.disabled = true;
-            } finally {
-                showLoading(false);
+                lista.innerHTML = '<div class="px-4 py-6 text-center text-sm text-red-600">Erro ao carregar produtos</div>';
             }
+        }
+
+        function obterProdutosFiltrados() {
+            const termo = normalizarBusca(document.getElementById('busca-produto').value.trim());
+            if (!termo) return produtosModal;
+            const partes = termo.split(/\s+/);
+            return produtosModal.filter(p => {
+                const alvo = normalizarBusca(`${p.nome} ${p.marca || ''} ${p.codigo || ''}`);
+                return partes.every(parte => alvo.includes(parte));
+            });
+        }
+
+        // Renderizar lista pesquisável de produtos
+        function renderListaProdutos() {
+            const lista = document.getElementById('lista-produtos');
+            const contador = document.getElementById('contador-produtos');
+            const selecionadoId = document.getElementById('item-produto').value;
+            const filtrados = obterProdutosFiltrados();
+
+            contador.textContent = produtosModal.length
+                ? `${filtrados.length} de ${produtosModal.length}`
+                : '';
+
+            if (filtrados.length === 0) {
+                lista.innerHTML = `<div class="px-4 py-6 text-center text-sm text-gray-500">${
+                    produtosModal.length ? 'Nenhum produto encontrado para a busca' : 'Nenhum produto com saldo nesta categoria'
+                }</div>`;
+                return;
+            }
+
+            lista.innerHTML = filtrados.map(p => {
+                const selecionado = String(p.id) === String(selecionadoId);
+                return `
+                <button type="button" onclick="selecionarProduto('${p.id}')"
+                    class="w-full flex items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors ${
+                        selecionado ? 'bg-green-50 border-l-4 border-green-600' : 'hover:bg-gray-50 border-l-4 border-transparent'
+                    }">
+                    <span class="min-w-0">
+                        <span class="block font-medium text-gray-900 truncate">${escapeHtmlVenda(p.nome)}</span>
+                        <span class="block text-xs text-gray-500 truncate">${escapeHtmlVenda(p.marca || 'Sem marca')}${
+                            document.getElementById('item-categoria').value === '__todas__' && p.categoria
+                                ? ' · ' + escapeHtmlVenda(p.categoria) : ''
+                        }</span>
+                    </span>
+                    <span class="flex-shrink-0 text-right">
+                        <span class="block text-sm font-semibold text-green-700">${p.saldo_disponivel} UN</span>
+                        <span class="block text-xs text-gray-500">${p.sabores_disponiveis} sabor${p.sabores_disponiveis === 1 ? '' : 'es'}</span>
+                    </span>
+                </button>`;
+            }).join('');
+        }
+
+        function limparSelecaoProduto() {
+            produtoAtual = null;
+            document.getElementById('item-produto').value = '';
+            document.getElementById('area-adicionar-sabor').classList.add('hidden');
+            document.getElementById('btn-salvar-todos').classList.add('hidden');
+            const tbody = document.getElementById('tbody-sabores-lista');
+            if (tbody) tbody.innerHTML = '';
+        }
+
+        async function selecionarProduto(produtoId) {
+            document.getElementById('item-produto').value = produtoId;
+            renderListaProdutos();
+            await carregarSaboresProduto();
+            document.getElementById('area-adicionar-sabor')
+                .scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
 
         // Carregar sabores ao selecionar produto
         async function carregarSaboresProduto() {
             const produtoId = document.getElementById('item-produto').value;
             const areaAdicionar = document.getElementById('area-adicionar-sabor');
-            
+
             if (!produtoId) {
                 areaAdicionar.classList.add('hidden');
                 return;
             }
-            
+
             try {
                 showLoading(true);
                 // Pegar dados do produto selecionado
-                const selectProduto = document.getElementById('item-produto');
-                const option = selectProduto.options[selectProduto.selectedIndex];
+                const produto = produtosModal.find(p => String(p.id) === String(produtoId));
+                if (!produto) return;
                 const tipoPreco = obterTipoPrecoSelecionadoVenda();
                 produtoAtual = {
                     id: produtoId,
-                    nome: option.dataset.nome || option.textContent,
-                    preco_venda: parseFloat(option.dataset.precoVenda || 0),
-                    preco_varejo: parseFloat(option.dataset.precoVarejo || 0),
-                    preco_atacado: parseFloat(option.dataset.precoAtacado || 0),
-                    preco_compra: parseFloat(option.dataset.precoCompra || 0),
+                    nome: produto.nome,
+                    preco_venda: parseFloat(produto.preco_venda || produto.preco || 0),
+                    preco_varejo: parseFloat(produto.preco_varejo || 0),
+                    preco_atacado: parseFloat(produto.preco_atacado || 0),
+                    preco_compra: parseFloat(produto.preco_compra || 0),
                     tipo_preco: tipoPreco
                 };
                 produtoAtual.preco = obterPrecoProdutoPorTabela(produtoAtual, tipoPreco);
@@ -1203,11 +1287,10 @@
             document.getElementById('barcode-sabor').value = '';
             document.getElementById('barcode-quantidade').value = '1';
             document.getElementById('barcode-feedback').classList.add('hidden');
-            document.getElementById('item-categoria').value = '';
+            document.getElementById('item-categoria').value = '__todas__';
+            document.getElementById('busca-produto').value = '';
             document.getElementById('item-produto').value = '';
             document.getElementById('item-tipo-preco').value = 'venda';
-            document.getElementById('item-produto').disabled = true;
-            document.getElementById('item-produto').innerHTML = '<option value="">Selecione o produto...</option>';
             document.getElementById('tbody-sabores-lista').innerHTML = '';
             document.getElementById('preco-padrao-replicar').value = '';
             document.getElementById('total-venda').textContent = 'R$ 0,00';
